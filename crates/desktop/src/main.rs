@@ -232,6 +232,7 @@ enum Message {
     SessionMenu(String), TogglePin(String), ArchiveSession(String, bool),
     MessageMenu(usize, usize), Resend(usize), Regenerate(usize),
     ComposerMenu, ComposerCut, ComposerCopy, ComposerPaste, ComposerSelectAll, PasteIntoComposer(Option<String>),
+    SelectMessage(usize, usize), CopySelected, CloseMenus, WindowResized(iced::Size), CursorMoved(iced::Point),
     CatalogPinned(String, bool, Result<serde_json::Value, String>),
     CatalogSessionChanged(String, bool, Result<serde_json::Value, String>),
     RenameFor(String),
@@ -281,6 +282,7 @@ impl fmt::Debug for Message {
             Self::SessionMenu(_) => "SessionMenu", Self::TogglePin(_) => "TogglePin", Self::ArchiveSession(..) => "ArchiveSession",
             Self::MessageMenu(..) => "MessageMenu", Self::Resend(_) => "Resend", Self::Regenerate(_) => "Regenerate",
             Self::ComposerMenu => "ComposerMenu", Self::ComposerCut => "ComposerCut", Self::ComposerCopy => "ComposerCopy", Self::ComposerPaste => "ComposerPaste", Self::ComposerSelectAll => "ComposerSelectAll", Self::PasteIntoComposer(_) => "PasteIntoComposer",
+            Self::SelectMessage(..) => "SelectMessage", Self::CopySelected => "CopySelected", Self::CloseMenus => "CloseMenus", Self::WindowResized(_) => "WindowResized", Self::CursorMoved(_) => "CursorMoved",
             Self::CatalogPinned(..) => "CatalogPinned", Self::CatalogSessionChanged(..) => "CatalogSessionChanged", Self::RenameFor(_) => "RenameFor", Self::ToggleSessionFilter => "ToggleSessionFilter", Self::ArchiveFilter(_) => "ArchiveFilter",
             Self::CommandSearch(_) => "CommandSearch", Self::CommandSource(_) => "CommandSource", Self::CommandRefresh => "CommandRefresh", Self::CommandOpenSession(_) => "CommandOpenSession",
             Self::Statusbar(_) => "Statusbar",
@@ -326,7 +328,7 @@ struct Hermes {
     models: models::State,
     voice: voice::State,
     draft_files: attachments::DraftFiles,
-    session_menu: Option<String>, message_menu: Option<(usize, usize)>, composer_menu: bool, session_filter_menu: bool, archive_filter: ArchiveFilter, has_archived_sessions: bool, modifiers: keyboard::Modifiers,
+    session_menu: Option<String>, message_menu: Option<(usize, usize)>, composer_menu: Option<iced::Point>, pointer: std::sync::Arc<std::sync::Mutex<iced::Point>>, selected_message: Option<(usize, usize)>, window_size: iced::Size, session_filter_menu: bool, archive_filter: ArchiveFilter, has_archived_sessions: bool, modifiers: keyboard::Modifiers,
     command_search: String, command_source: command_center::Source, command_sessions: Vec<SessionSummary>, command_error: Option<String>,
     reasoning:reasoning::State, return_to_composer:bool,
     /// Group chat: the members still to reply to the current message, in order.
@@ -377,7 +379,7 @@ impl Hermes {
             models: models::State::default(),
             voice: voice::State::open(),
             draft_files: attachments::DraftFiles::default(),
-            session_menu: None, message_menu: None, composer_menu: false, session_filter_menu: false, archive_filter: ArchiveFilter::Active, has_archived_sessions: false, modifiers: keyboard::Modifiers::default(),
+            session_menu: None, message_menu: None, composer_menu: None, pointer: std::sync::Arc::new(std::sync::Mutex::new(iced::Point::ORIGIN)), selected_message: None, window_size: iced::Size::new(1280.0, 820.0), session_filter_menu: false, archive_filter: ArchiveFilter::Active, has_archived_sessions: false, modifiers: keyboard::Modifiers::default(),
             command_search: String::new(), command_source: command_center::Source::All, command_sessions: Vec::new(), command_error: None,
             reasoning:reasoning::State::default(), return_to_composer:false, hud: hud::State::default(), sync: sync::State::default(), secondary: false, accounts: accounts::State::default(), webhooks: webhooks::State::default(), profiles: profiles::State::default(), starmap: starmap::State::default(), subagents: Vec::new(), subagent_open: None, quick_entry: quick_entry::State::default(), overlays: overlays::State::default(), pets: pets::State::default(), cron_ui: CronSidebar { open: true, visible: 3, ..Default::default() }, statusbar: statusbar::State::default(), bots: bots::State::default(), artwork: None, connections: connections::State::default(), onboarding: onboarding::State::default(), slash: slash::State::default(), webview: webview::Host::default(), plugin_page: None, updates: updates::State::open(),
             appearance: appearance::State::default(), system_dark: false,
@@ -478,16 +480,50 @@ impl Hermes {
     fn subscription(&self) -> Subscription<Message> {
         // A tab drag ends wherever the button is released.
         let tab_drag=if self.tabs.dragging.is_some() {iced::event::listen_with(|event,_,_|matches!(event,iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))).then_some(Message::Tab(tabs::Action::Release)))} else {Subscription::none()};
+        // ⌘C / Ctrl+C copies the highlighted message — unless the composer owns
+        // a selection of its own, which keeps the stock text-editor behaviour.
+        let copy_selected = if self.selected_message.is_some() && self.composer.selection().is_none() {
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                    if modifiers.command() && key.as_ref() == keyboard::Key::Character("c".into()) => Some(Message::CopySelected),
+                iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. })
+                    if key.as_ref() == keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::CloseMenus),
+                _ => None,
+            })
+        } else { Subscription::none() };
+        let pointer = iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::CursorMoved(position)),
+            _ => None,
+        });
         let maintain=if self.profile_settings.saved.auto_archive {iced::time::every(std::time::Duration::from_secs(3600)).map(|_|Message::ProfileSetting(profile_settings::Action::Maintain))}else{Subscription::none()};
         let memory=if self.statusbar.preferences.visible && self.statusbar.shows("system-resources") {iced::time::every(std::time::Duration::from_secs(3)).map(|_|Message::Statusbar(statusbar::Action::Memory(None)))}else{Subscription::none()};
         let clock=if self.statusbar.preferences.visible && ((self.running && self.statusbar.shows("running-timer")) || self.statusbar.shows("session-timer")) {iced::time::every(std::time::Duration::from_secs(1)).map(|_|Message::Statusbar(statusbar::Action::Tick))}else{Subscription::none()};
         let preview=if self.screen==Screen::Artifacts && self.artifacts.html_preview().is_some() {iced::time::every(std::time::Duration::from_millis(500)).map(|_|Message::WebviewTick)}else{Subscription::none()};
         // The main window's id, for the native preview webview (window::latest can run before it opens).
         let window=iced::window::open_events().map(|id|Message::WindowId(Some(id)));
-        Subscription::batch([tab_drag,maintain,memory,clock,preview,window,iced::event::listen_with(notifications::focus),iced::event::listen_with(attachments::drop_event), iced::event::listen_with(palette_keyboard_event), iced::window::close_requests().map(Message::WindowClose), self.quick_entry.subscription(), if self.voice.preferences.wake_word && !self.voice.wake_listening { iced::time::every(std::time::Duration::from_secs(5)).map(|_| Message::Voice(voice::Action::WakeArm)) } else { Subscription::none() }, overlays::subscription(self), iced::event::listen_with(quick_entry_window_event), iced::system::theme_changes().map(Message::SystemTheme), self.scheduled.subscription().map(Message::Scheduled), sync::subscription(), self.hud.subscription().map(Message::Hud)])
+        Subscription::batch([tab_drag,copy_selected,pointer,iced::window::resize_events().map(|(_id, size)| Message::WindowResized(size)),maintain,memory,clock,preview,window,iced::event::listen_with(notifications::focus),iced::event::listen_with(attachments::drop_event), iced::event::listen_with(palette_keyboard_event), iced::window::close_requests().map(Message::WindowClose), self.quick_entry.subscription(), if self.voice.preferences.wake_word && !self.voice.wake_listening { iced::time::every(std::time::Duration::from_secs(5)).map(|_| Message::Voice(voice::Action::WakeArm)) } else { Subscription::none() }, overlays::subscription(self), iced::event::listen_with(quick_entry_window_event), iced::system::theme_changes().map(Message::SystemTheme), self.scheduled.subscription().map(Message::Scheduled), sync::subscription(), self.hud.subscription().map(Message::Hud)])
     }
     fn error(&mut self, text: impl Into<String>) { self.banner = Some(Banner { text: text.into(), error: true }); }
     fn note(&mut self, text: impl Into<String>) { self.banner = Some(Banner { text: text.into(), error: false }); }
+    /// Text of the message the user highlighted with a click, for Copy and the
+    /// ⌘C/Ctrl+C shortcut. `usize::MAX` marks the turn's own prompt bubble.
+    fn selected_text(&self) -> Option<String> {
+        let (turn, entry) = self.selected_message?;
+        self.message_text(turn, entry)
+    }
+    /// The text a transcript entry carries (a prompt bubble or a reply).
+    fn message_text(&self, turn: usize, entry: usize) -> Option<String> {
+        let turn = self.history.turns.get(turn)?;
+        if entry == usize::MAX {
+            let (visible, _) = group_prompt(&turn.prompt);
+            return (!visible.is_empty()).then(|| visible.to_owned());
+        }
+        let text = match turn.entries.get(entry)? {
+            hermes_engine::Entry::User { text } | hermes_engine::Entry::Assistant { text, .. } => text,
+            _ => return None,
+        };
+        (!text.is_empty()).then(|| text.clone())
+    }
     fn show_memory_recall(&mut self, status: hermes_engine::RecallStatus) {
         if status.count == 0 {
             self.note(format!("{} recalled context", status.provider_label));
@@ -1066,20 +1102,42 @@ impl Hermes {
                 return widget::operation::snap_to_end(SCROLL_ID);
             }
             Message::SessionMenu(id) => { self.session_menu = if self.session_menu.as_ref() == Some(&id) { None } else { Some(id) }; self.session_filter_menu = false; }
-            Message::MessageMenu(turn, entry) => { self.message_menu = if self.message_menu == Some((turn, entry)) { None } else { Some((turn, entry)) }; }
+            Message::MessageMenu(turn, entry) => {
+                self.composer_menu = None;
+                self.selected_message = Some((turn, entry));
+                self.message_menu = if self.message_menu == Some((turn, entry)) { None } else { Some((turn, entry)) };
+            }
             Message::Resend(turn) | Message::Regenerate(turn) => {
                 self.message_menu = None;
                 let prompt = self.history.turns.get(turn).map(|t| t.prompt.clone()).unwrap_or_default();
                 if prompt.trim().is_empty() { return Task::none(); }
                 return self.submit_gateway(prompt);
             }
-            Message::ComposerMenu => { self.composer_menu = !self.composer_menu; }
+            Message::ComposerMenu => {
+                self.message_menu = None; self.session_menu = None;
+                let pointer = *self.pointer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                self.composer_menu = if self.composer_menu.is_some() { None } else { Some(pointer) };
+            }
+            Message::WindowResized(size) => { self.window_size = size; }
+            Message::CursorMoved(position) => {
+                // Kept off the message graph's hot path: no state that needs a
+                // redraw, just the anchor the next context menu opens at.
+                if let Ok(mut slot) = self.pointer.lock() { *slot = position; }
+            }
+            Message::CloseMenus => { self.composer_menu = None; self.message_menu = None; self.session_menu = None; self.selected_message = None; }
+            Message::SelectMessage(turn, entry) => {
+                self.message_menu = None;
+                self.selected_message = if self.selected_message == Some((turn, entry)) { None } else { Some((turn, entry)) };
+            }
+            Message::CopySelected => {
+                if let Some(text) = self.selected_text() { return iced::clipboard::write(text); }
+            }
             Message::ComposerCopy => {
-                self.composer_menu = false;
+                self.composer_menu = None;
                 if let Some(selection) = self.composer.selection() { return iced::clipboard::write(selection); }
             }
             Message::ComposerCut => {
-                self.composer_menu = false;
+                self.composer_menu = None;
                 if let Some(selection) = self.composer.selection() {
                     let text = selection.clone();
                     self.composer.perform(text_editor::Action::Edit(text_editor::Edit::Delete));
@@ -1087,12 +1145,12 @@ impl Hermes {
                 }
             }
             Message::ComposerSelectAll => {
-                self.composer_menu = false;
+                self.composer_menu = None;
                 self.composer.perform(text_editor::Action::SelectAll);
                 return widget::operation::focus(COMPOSER_ID);
             }
             Message::ComposerPaste => {
-                self.composer_menu = false;
+                self.composer_menu = None;
                 return iced::clipboard::read().map(|contents| Message::PasteIntoComposer(contents));
             }
             Message::PasteIntoComposer(Some(contents)) => {

@@ -484,18 +484,51 @@ async fn composer_context_menu_actions() {
     window.until(|app| app.library.is_some()).await;
 
     window.app.composer = text_editor::Content::with_text("hello world");
-    assert!(!window.app.composer_menu, "menu starts closed");
+    assert!(window.app.composer_menu.is_none(), "menu starts closed");
+    window.app.pointer = std::sync::Arc::new(std::sync::Mutex::new(iced::Point::new(412.0, 331.0)));
     window.dispatch(Message::ComposerMenu);
-    assert!(window.app.composer_menu, "right-click opens the menu");
+    assert_eq!(window.app.composer_menu, Some(iced::Point::new(412.0, 331.0)), "right-click opens the menu at the pointer");
     window.dispatch(Message::ComposerMenu);
-    assert!(!window.app.composer_menu, "second right-click closes it");
+    assert!(window.app.composer_menu.is_none(), "second right-click closes it");
+
+    window.dispatch(Message::ComposerMenu);
+    window.dispatch(Message::CloseMenus);
+    assert!(window.app.composer_menu.is_none(), "an outside press closes it");
 
     window.dispatch(Message::ComposerSelectAll);
-    assert!(!window.app.composer_menu, "action closes the menu");
+    assert!(window.app.composer_menu.is_none(), "action closes the menu");
     assert_eq!(window.app.composer.selection().as_deref(), Some("hello world"), "select all covers the buffer");
 
     window.dispatch(Message::ComposerCut);
     assert!(window.app.composer.text().is_empty(), "cut removes the selection");
 
     let _ = root;
+}
+
+/// The composer menu floats at the last pointer position, and click-to-select
+/// carries exactly the highlighted message's text for Copy / ⌘C.
+#[test]
+fn composer_menu_floats_at_the_pointer_and_messages_highlight() {
+    let (mut app, _) = Hermes::new();
+    assert!(app.composer_menu.is_none(), "menu starts closed");
+    app.pointer = std::sync::Arc::new(std::sync::Mutex::new(iced::Point::new(640.0, 512.0)));
+    let _ = app.update(Message::ComposerMenu);
+    assert_eq!(app.composer_menu, Some(iced::Point::new(640.0, 512.0)), "the menu opens where the pointer is");
+    let _ = app.update(Message::CloseMenus);
+    assert!(app.composer_menu.is_none(), "an outside press closes it");
+
+    app.history.turns.push(hermes_engine::Turn {
+        context: String::new(), attachments: vec![], prompt: "hello there".into(), model: "m".into(),
+        entries: vec![hermes_engine::Entry::Assistant { continuation: None, text: "reply text".into(), calls: vec![] }],
+        status: hermes_engine::Status::Complete,
+    });
+    let _ = app.update(Message::SelectMessage(0, 0));
+    assert_eq!(app.selected_message, Some((0, 0)), "a click highlights the message");
+    assert_eq!(app.selected_text().as_deref(), Some("reply text"), "Copy reads the highlighted reply");
+    let _ = app.update(Message::SelectMessage(0, 0));
+    assert_eq!(app.selected_message, None, "a second click clears the highlight");
+    let _ = app.update(Message::SelectMessage(0, usize::MAX));
+    assert_eq!(app.selected_text().as_deref(), Some("hello there"), "the prompt bubble copies its visible text");
+    let _ = app.update(Message::CloseMenus);
+    assert_eq!(app.selected_message, None, "Escape / an outside press drops the highlight");
 }

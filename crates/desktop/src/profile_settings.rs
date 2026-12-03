@@ -654,6 +654,21 @@ pub(super) fn view(app:&Hermes,page:View)->Element<'_,Message>{
             }
         }
     }
+    if page == View::Safety {
+        // The approval-mode control the stock app exposes in Settings › Safety ›
+        // Approvals (and in the status bar). Saved through the same
+        // profile-settings path, so the agent and the status bar agree.
+        let modes = super::statusbar::APPROVAL_MODES;
+        let current = state.saved.approval_mode.clone();
+        let (_, _, description) = modes.iter().find(|(value, _, _)| *value == current).copied().unwrap_or(modes[1]);
+        let labels: Vec<String> = modes.iter().map(|(_, label, _)| (*label).to_owned()).collect();
+        let selected = modes.iter().find(|(value, _, _)| *value == current).map(|(_, label, _)| (*label).to_owned());
+        let picker = pick_list(labels, selected, move |choice: String| {
+            let mode = modes.iter().find(|(_, label, _)| **label == choice).map_or("smart", |(value, _, _)| *value);
+            Message::Statusbar(super::statusbar::Action::SetApproval(mode))
+        }).width(165).text_size(13).padding([7, 10]);
+        rows.push(super::settings::card_row_owned("Approval mode".to_owned(), description.to_owned(), picker.into(), dark));
+    }
     for f in FIELDS.iter().filter(|f|f.page==page){
         if page == View::Memory && !matches!(state.saved.memory_provider, MemoryProvider::Auto | MemoryProvider::Notes) {
             continue;

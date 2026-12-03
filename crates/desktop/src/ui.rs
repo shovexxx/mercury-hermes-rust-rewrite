@@ -194,6 +194,34 @@ impl Hermes {
                 .push(container(models::picker(self)).width(Fill).height(Fill).center_x(Fill).center_y(Fill).padding(24));
         }
         if let Some(anchor)=self.reasoning.anchor && self.screen==Screen::Chat {layers=layers.push(reasoning::overlay(self,anchor,false));}
+        // The composer's context menu: an off-click catcher under the popup,
+        // placed from the point where the right-click landed (the window keeps
+        // tracking its size so the menu cannot run off an edge).
+        if let Some(anchor) = self.composer_menu {
+            // Positioned from the click point: the menu opens just above it (the
+            // composer sits at the bottom of the window), nudged inside the edges.
+            const MENU_HEIGHT: f32 = 156.0;
+            const MENU_WIDTH: f32 = 224.0;
+            let left = (anchor.x - 12.0).clamp(8.0, (self.window_size.width - MENU_WIDTH - 8.0).max(8.0));
+            let top = (anchor.y - MENU_HEIGHT - 4.0).clamp(8.0, (self.window_size.height - MENU_HEIGHT - 8.0).max(8.0));
+            layers = layers.push(mouse_area(container(Space::new().width(Fill).height(Fill))).on_press(Message::CloseMenus));
+            layers = layers.push(container(self.composer_menu_view()).width(Fill).height(Fill)
+                .align_x(Alignment::Start).align_y(Alignment::Start)
+                .padding(Padding { top, right: 0.0, bottom: 0.0, left }));
+        }
+        // The transcript's message menu uses the same popup, opening under the
+        // click instead of over the composer.
+        if let Some((turn, entry)) = self.message_menu {
+            const MENU_HEIGHT: f32 = 92.0;
+            const MENU_WIDTH: f32 = 224.0;
+            let anchor = *self.pointer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let left = (anchor.x - 12.0).clamp(8.0, (self.window_size.width - MENU_WIDTH - 8.0).max(8.0));
+            let top = (anchor.y + 4.0).clamp(8.0, (self.window_size.height - MENU_HEIGHT - 8.0).max(8.0));
+            layers = layers.push(mouse_area(container(Space::new().width(Fill).height(Fill))).on_press(Message::CloseMenus));
+            layers = layers.push(container(self.message_menu_view(turn, entry)).width(Fill).height(Fill)
+                .align_x(Alignment::Start).align_y(Alignment::Start)
+                .padding(Padding { top, right: 0.0, bottom: 0.0, left }));
+        }
         layers.width(Fill).height(Fill).into()
     }
 
@@ -664,15 +692,11 @@ impl Hermes {
             if !visible.is_empty() || !turn.attachments.is_empty() {
                 let mut user_content=column![text(visible).size(appearance::chat_size(13.0)).line_height(1.4)].spacing(3);
                 for file in &turn.attachments { user_content=user_content.push(text(&file.name).size(12).color(p.muted)); }
-                let user = container(user_content).padding([9, 12]).width(Fill)
-                    .style(move |_| panel(p.card, 4.0, Some(Color { a: 0.5, ..p.border })));
-                let mut user_block = column![mouse_area(user).on_right_press(Message::MessageMenu(turn_index, usize::MAX))].spacing(4);
-                if self.message_menu == Some((turn_index, usize::MAX)) {
-                    let mut menu = column![];
-                    if !visible.is_empty() { menu = menu.push(menu_action("copy", "Copy", Message::Copy(visible.to_owned()), p)); }
-                    menu = menu.push(menu_action("arrow-up", "Resend", Message::Resend(turn_index), p));
-                    user_block = user_block.push(container(menu).padding(5).width(Fill).style(move |_| panel(p.background, 5.0, Some(p.border))));
-                }
+                let selected = self.selected_message == Some((turn_index, usize::MAX));
+                let user = container(user_content).padding([9, 12]).width(Fill).style(move |_| message_style(p, selected));
+                let mut user_block = column![mouse_area(user)
+                    .on_press(Message::SelectMessage(turn_index, usize::MAX))
+                    .on_right_press(Message::MessageMenu(turn_index, usize::MAX))].spacing(4);
                 turn_block = turn_block.push(user_block);
             }
             if let Some(name) = speaker {
@@ -708,13 +732,10 @@ impl Hermes {
                             }
                             assistant = assistant.push(actions);
                         }
-                        let mut assistant_block = column![mouse_area(container(assistant).padding([0, 12]).width(Fill)).on_right_press(Message::MessageMenu(turn_index, entry_index))].spacing(4);
-                        if self.message_menu == Some((turn_index, entry_index)) {
-                            let mut menu = column![];
-                            if !body.is_empty() { menu = menu.push(menu_action("copy", "Copy", Message::Copy(body.clone()), p)); }
-                            menu = menu.push(menu_action("refresh", "Regenerate", Message::Regenerate(turn_index), p));
-                            assistant_block = assistant_block.push(container(menu).padding(5).width(Fill).style(move |_| panel(p.background, 5.0, Some(p.border))));
-                        }
+                        let selected = self.selected_message == Some((turn_index, entry_index));
+                        let mut assistant_block = column![mouse_area(container(assistant).padding([0, 12]).width(Fill).style(move |_| reply_style(p, selected)))
+                            .on_press(Message::SelectMessage(turn_index, entry_index))
+                            .on_right_press(Message::MessageMenu(turn_index, entry_index))].spacing(4);
                         turn_block = turn_block.push(assistant_block);
                     }
                     Entry::Tool { id, name, approved, result, .. } => {
@@ -827,12 +848,11 @@ impl Hermes {
         } else {
             controls = controls.push(tooltip(action, text(if show_stop { "Stop" } else if self.running { "Queue message" } else { "Send" }).size(11), tooltip::Position::Top));
         }
-        let has_selection = self.composer.selection().is_some();
-        let editor = mouse_area(editor).on_right_press(Message::ComposerMenu);
-        let surface = container(row![
+        let surface = mouse_area(container(row![
             icon_button("add", "Attach", Message::ToggleAttach, p), editor, controls,
         ].spacing(4).align_y(Alignment::Center)).padding([8, 10]).width(Fill).style(move |_| panel(p.card, 4.0,
-            Some(if has_payload || self.running { p.accent } else if self.dark { Color { a: 0.4, ..p.accent } } else { p.border })));
+            Some(if has_payload || self.running { p.accent } else if self.dark { Color { a: 0.4, ..p.accent } } else { p.border }))))
+            .on_right_press(Message::ComposerMenu);
         let mut dock = column![].spacing(6);
         if self.voice.conversation {
             let state = if self.voice.speaking.is_some() { "Speaking…" } else if self.running { "Thinking…" } else if self.voice.recording { "Listening… pause to send" } else { "Voice conversation" };
@@ -865,17 +885,42 @@ impl Hermes {
                 .on_press(Message::Navigate(Screen::Git)).padding([2, 6]).style(quiet_button));
         }
         if let Some(popup) = slash::popup(self) { dock = dock.push(popup); }
-        if self.composer_menu {
-            let has_text = !self.composer.is_empty();
-            let mut menu = column![];
-            if has_selection { menu = menu.push(menu_action("content-cut", "Cut", Message::ComposerCut, p)); }
-            if has_selection { menu = menu.push(menu_action("copy", "Copy", Message::ComposerCopy, p)); }
-            menu = menu.push(menu_action("clipboard", "Paste", Message::ComposerPaste, p));
-            if has_text { menu = menu.push(menu_action("select-all", "Select all", Message::ComposerSelectAll, p)); }
-            dock = dock.push(container(menu).padding(5).width(Fill).style(move |_| panel(p.background, 5.0, Some(p.border))));
-        }
         dock = dock.push(surface);
         container(dock).padding(Padding { top: 8.0, right: 16.0, bottom: 10.0, left: 16.0 }).width(Fill).into()
+    }
+
+    /// The composer's right-click menu — the stock Electron menu copied over:
+    /// Cut · Copy · Paste with their accelerators (greyed out when the verb
+    /// cannot run), a separator, then Select all. It floats at the pointer
+    /// instead of sitting inline above the composer.
+    fn composer_menu_view(&self) -> Element<'_, Message> {
+        let p = palette(self.dark);
+        let has_selection = self.composer.selection().is_some();
+        let has_text = !self.composer.is_empty();
+        let menu = column![
+            menu_verb("Cut", shortcuts::format_combo("mod+x"), has_selection.then_some(Message::ComposerCut), p),
+            menu_verb("Copy", shortcuts::format_combo("mod+c"), has_selection.then_some(Message::ComposerCopy), p),
+            menu_verb("Paste", shortcuts::format_combo("mod+v"), Some(Message::ComposerPaste), p),
+            container(rule::horizontal(1)).padding([4, 6]),
+            menu_verb("Select all", shortcuts::format_combo("mod+a"), has_text.then_some(Message::ComposerSelectAll), p),
+        ].spacing(1);
+        container(menu).padding(4).width(224).style(move |_| panel(p.card, 6.0, Some(p.border))).into()
+    }
+
+    /// The transcript's message menu — Copy plus Resend/Regenerate — in the
+    /// same 224px popup as the composer menu.
+    fn message_menu_view(&self, turn: usize, entry: usize) -> Element<'_, Message> {
+        let p = palette(self.dark);
+        let mut menu = column![].spacing(1);
+        if let Some(text) = self.message_text(turn, entry) {
+            menu = menu.push(menu_action("copy", "Copy", Message::Copy(text), p));
+        }
+        menu = if entry == usize::MAX {
+            menu.push(menu_action("arrow-up", "Resend", Message::Resend(turn), p))
+        } else {
+            menu.push(menu_action("refresh", "Regenerate", Message::Regenerate(turn), p))
+        };
+        container(menu).padding(4).width(224).style(move |_| panel(p.card, 6.0, Some(p.border))).into()
     }
 
     fn capabilities(&self) -> Element<'_, Message> {
@@ -965,6 +1010,35 @@ fn icon_button<'a>(
 }
 fn menu_action<'a>(name: &str, label: &'a str, message: Message, p: Palette) -> Element<'a, Message> {
     button(row![icon(name, 14, p.muted), text(label).size(12)].spacing(8).align_y(Alignment::Center)).on_press(message).padding([7, 8]).width(Fill).style(quiet_button).into()
+}
+/// A context-menu row with an accelerator on the right, as the stock menus
+/// render edit verbs (`DropdownMenuItem` + `DropdownMenuShortcut`). A `None`
+/// message greys the row out and makes it inert — the stock disabled state.
+fn menu_verb<'a>(label: &'a str, shortcut: String, message: Option<Message>, p: Palette) -> Element<'a, Message> {
+    let enabled = message.is_some();
+    let tint = if enabled { p.foreground } else { Color { a: 0.45, ..p.muted } };
+    let content = row![text(label).size(12).color(tint), Space::new().width(Fill), text(shortcut).size(11).color(Color { a: 0.75, ..p.muted })]
+        .align_y(Alignment::Center).width(Fill);
+    let mut verb = button(content).padding([6, 8]).width(Fill).style(move |t, s| menu_verb_style(t, s, enabled));
+    if let Some(message) = message { verb = verb.on_press(message); }
+    verb.into()
+}
+fn menu_verb_style(theme: &Theme, status: button::Status, enabled: bool) -> button::Style {
+    let p = theme.palette();
+    let hovered = enabled && matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style { background: hovered.then_some(Color { a: 0.07, ..p.text }.into()), text_color: p.text, border: Border::default(), ..Default::default() }
+}
+/// The click-to-select highlight over a message: iced's markdown widget cannot
+/// select glyph ranges, so the message block is the selection unit.
+fn message_style(p: Palette, selected: bool) -> container::Style {
+    if selected {
+        container::Style { background: Some(Color { a: 0.12, ..p.accent }.into()),
+            border: Border { color: Color { a: 0.6, ..p.accent }, width: 1.0, radius: 4.0.into() }, ..Default::default() }
+    } else { panel(p.card, 4.0, Some(Color { a: 0.5, ..p.border })) }
+}
+/// The same highlight for a reply, which is otherwise plain text on the page.
+fn reply_style(p: Palette, selected: bool) -> container::Style {
+    if selected { message_style(p, true) } else { container::Style::default() }
 }
 pub(super) fn panel(background: Color, radius: f32, border: Option<Color>) -> container::Style {
     container::Style { background: Some(background.into()), border: Border { color: border.unwrap_or(Color::TRANSPARENT), width: if border.is_some() { 1.0 } else { 0.0 }, radius: radius.into() }, ..Default::default() }
