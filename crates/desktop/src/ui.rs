@@ -234,6 +234,17 @@ impl Hermes {
                 .align_x(Alignment::Start).align_y(Alignment::Start)
                 .padding(Padding { top, right: 0.0, bottom: 0.0, left }));
         }
+        // The sidebar's top-section menu (New session · Capabilities …).
+        if let Some(anchor) = self.shell_menu {
+            const MENU_HEIGHT: f32 = 176.0;
+            const MENU_WIDTH: f32 = 232.0;
+            let left = (anchor.x - 12.0).clamp(8.0, (self.window_size.width - MENU_WIDTH - 8.0).max(8.0));
+            let top = (anchor.y + 4.0).clamp(8.0, (self.window_size.height - MENU_HEIGHT - 8.0).max(8.0));
+            layers = layers.push(mouse_area(container(Space::new().width(Fill).height(Fill))).on_press(Message::CloseMenus));
+            layers = layers.push(container(self.shell_menu_view()).width(Fill).height(Fill)
+                .align_x(Alignment::Start).align_y(Alignment::Start)
+                .padding(Padding { top, right: 0.0, bottom: 0.0, left }));
+        }
         layers.width(Fill).height(Fill).into()
     }
 
@@ -317,10 +328,10 @@ impl Hermes {
         let mut new_session = button(new_label)
             .height(28).padding([0, 8]).width(Fill).style(quiet_button);
         if !self.running { new_session = new_session.on_press(Message::NewChat); }
-        let nav = column![new_session,
+        let nav = mouse_area(column![new_session,
             self.nav("symbol-misc", "Capabilities", Screen::Tools), self.nav("comment", "Messaging", Screen::Messaging),
             self.nav("files", "Artifacts", Screen::Artifacts), self.nav("watch", "Routines", Screen::Cron), self.nav("plug", "Webhooks", Screen::Webhooks), self.nav("account", "Profiles", Screen::Profiles), self.nav("sparkle", "Star map", Screen::Starmap),
-        ].spacing(1);
+        ].spacing(1)).on_right_press(Message::ShellMenu);
         let search = row![icon("search", 14, p.muted), text_input("Search sessions…", &self.search).id("hermes-session-search").on_input(Message::Search).size(13).padding([5, 0]).style(search_input)]
             .spacing(7).align_y(Alignment::Center);
         let mut pinned = column![section_label("PINNED", None, p)].spacing(2);
@@ -944,6 +955,21 @@ impl Hermes {
             menu = menu.push(container(rule::horizontal(1)).padding([4, 6]));
             menu = menu.push(menu_action("archive", if archived { "Unarchive" } else { "Archive" }, Message::ArchiveSession(id.to_owned(), !archived), p));
         }
+        container(menu).padding(4).width(232).style(move |_| panel(p.card, 6.0, Some(p.border))).into()
+    }
+
+    /// The sidebar's top section (New session · Capabilities · …) right-click
+    /// menu — the stock shell menu, split into its two sections.
+    fn shell_menu_view(&self) -> Element<'_, Message> {
+        let p = palette(self.dark);
+        let menu = column![
+            menu_action("add", "New session", Message::NewChat, p),
+            menu_action("search", "Command palette", Message::Navigate(Screen::CommandCenter), p),
+            container(rule::horizontal(1)).padding([4, 6]),
+            menu_action("layout-statusbar", "Toggle status bar", Message::Statusbar(statusbar::Action::ToggleVisible), p),
+            menu_action("layout-sidebar-left", "Toggle sessions sidebar", Message::ToggleSidebar, p),
+            menu_action("settings-gear", "Settings", Message::SettingsView(settings::View::Models), p),
+        ].spacing(1);
         container(menu).padding(4).width(232).style(move |_| panel(p.card, 6.0, Some(p.border))).into()
     }
 

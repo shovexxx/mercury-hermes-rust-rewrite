@@ -232,7 +232,7 @@ enum Message {
     SessionMenu(String), TogglePin(String), ArchiveSession(String, bool),
     MessageMenu(usize, usize), Resend(usize), Regenerate(usize),
     ComposerMenu, ComposerCut, ComposerCopy, ComposerPaste, ComposerSelectAll, PasteIntoComposer(Option<String>),
-    SelectMessage(usize, usize), CopySelected, CloseMenus, WindowResized(iced::Size), CursorMoved(iced::Point),
+    SelectMessage(usize, usize), CopySelected, CloseMenus, WindowResized(iced::Size), CursorMoved(iced::Point), ShellMenu,
     CatalogPinned(String, bool, Result<serde_json::Value, String>),
     CatalogSessionChanged(String, bool, Result<serde_json::Value, String>),
     RenameFor(String),
@@ -282,7 +282,7 @@ impl fmt::Debug for Message {
             Self::SessionMenu(_) => "SessionMenu", Self::TogglePin(_) => "TogglePin", Self::ArchiveSession(..) => "ArchiveSession",
             Self::MessageMenu(..) => "MessageMenu", Self::Resend(_) => "Resend", Self::Regenerate(_) => "Regenerate",
             Self::ComposerMenu => "ComposerMenu", Self::ComposerCut => "ComposerCut", Self::ComposerCopy => "ComposerCopy", Self::ComposerPaste => "ComposerPaste", Self::ComposerSelectAll => "ComposerSelectAll", Self::PasteIntoComposer(_) => "PasteIntoComposer",
-            Self::SelectMessage(..) => "SelectMessage", Self::CopySelected => "CopySelected", Self::CloseMenus => "CloseMenus", Self::WindowResized(_) => "WindowResized", Self::CursorMoved(_) => "CursorMoved",
+            Self::SelectMessage(..) => "SelectMessage", Self::CopySelected => "CopySelected", Self::CloseMenus => "CloseMenus", Self::WindowResized(_) => "WindowResized", Self::CursorMoved(_) => "CursorMoved", Self::ShellMenu => "ShellMenu",
             Self::CatalogPinned(..) => "CatalogPinned", Self::CatalogSessionChanged(..) => "CatalogSessionChanged", Self::RenameFor(_) => "RenameFor", Self::ToggleSessionFilter => "ToggleSessionFilter", Self::ArchiveFilter(_) => "ArchiveFilter",
             Self::CommandSearch(_) => "CommandSearch", Self::CommandSource(_) => "CommandSource", Self::CommandRefresh => "CommandRefresh", Self::CommandOpenSession(_) => "CommandOpenSession",
             Self::Statusbar(_) => "Statusbar",
@@ -328,7 +328,7 @@ struct Hermes {
     models: models::State,
     voice: voice::State,
     draft_files: attachments::DraftFiles,
-    session_menu: Option<String>, message_menu: Option<(usize, usize)>, composer_menu: Option<iced::Point>, pointer: std::sync::Arc<std::sync::Mutex<iced::Point>>, message_menu_at: iced::Point, session_menu_at: iced::Point, selected_message: Option<(usize, usize)>, window_size: iced::Size, session_filter_menu: bool, archive_filter: ArchiveFilter, has_archived_sessions: bool, modifiers: keyboard::Modifiers,
+    session_menu: Option<String>, message_menu: Option<(usize, usize)>, composer_menu: Option<iced::Point>, shell_menu: Option<iced::Point>, pointer: std::sync::Arc<std::sync::Mutex<iced::Point>>, message_menu_at: iced::Point, session_menu_at: iced::Point, selected_message: Option<(usize, usize)>, window_size: iced::Size, session_filter_menu: bool, archive_filter: ArchiveFilter, has_archived_sessions: bool, modifiers: keyboard::Modifiers,
     command_search: String, command_source: command_center::Source, command_sessions: Vec<SessionSummary>, command_error: Option<String>,
     reasoning:reasoning::State, return_to_composer:bool,
     /// Group chat: the members still to reply to the current message, in order.
@@ -379,7 +379,7 @@ impl Hermes {
             models: models::State::default(),
             voice: voice::State::open(),
             draft_files: attachments::DraftFiles::default(),
-            session_menu: None, message_menu: None, composer_menu: None, pointer: std::sync::Arc::new(std::sync::Mutex::new(iced::Point::ORIGIN)), message_menu_at: iced::Point::ORIGIN, session_menu_at: iced::Point::ORIGIN, selected_message: None, window_size: iced::Size::new(1280.0, 820.0), session_filter_menu: false, archive_filter: ArchiveFilter::Active, has_archived_sessions: false, modifiers: keyboard::Modifiers::default(),
+            session_menu: None, message_menu: None, composer_menu: None, shell_menu: None, pointer: std::sync::Arc::new(std::sync::Mutex::new(iced::Point::ORIGIN)), message_menu_at: iced::Point::ORIGIN, session_menu_at: iced::Point::ORIGIN, selected_message: None, window_size: iced::Size::new(1280.0, 820.0), session_filter_menu: false, archive_filter: ArchiveFilter::Active, has_archived_sessions: false, modifiers: keyboard::Modifiers::default(),
             command_search: String::new(), command_source: command_center::Source::All, command_sessions: Vec::new(), command_error: None,
             reasoning:reasoning::State::default(), return_to_composer:false, hud: hud::State::default(), sync: sync::State::default(), secondary: false, accounts: accounts::State::default(), webhooks: webhooks::State::default(), profiles: profiles::State::default(), starmap: starmap::State::default(), subagents: Vec::new(), subagent_open: None, quick_entry: quick_entry::State::default(), overlays: overlays::State::default(), pets: pets::State::default(), cron_ui: CronSidebar { open: true, visible: 3, ..Default::default() }, statusbar: statusbar::State::default(), bots: bots::State::default(), artwork: None, connections: connections::State::default(), onboarding: onboarding::State::default(), slash: slash::State::default(), webview: webview::Host::default(), plugin_page: None, updates: updates::State::open(),
             appearance: appearance::State::default(), system_dark: false,
@@ -1128,9 +1128,14 @@ impl Hermes {
                 return self.submit_gateway(prompt);
             }
             Message::ComposerMenu => {
-                self.message_menu = None; self.session_menu = None;
+                self.message_menu = None; self.session_menu = None; self.shell_menu = None;
                 let pointer = *self.pointer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 self.composer_menu = if self.composer_menu.is_some() { None } else { Some(pointer) };
+            }
+            Message::ShellMenu => {
+                self.composer_menu = None; self.message_menu = None; self.session_menu = None;
+                let pointer = *self.pointer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                self.shell_menu = if self.shell_menu.is_some() { None } else { Some(pointer) };
             }
             Message::WindowResized(size) => { self.window_size = size; }
             Message::CursorMoved(position) => {
@@ -1138,7 +1143,7 @@ impl Hermes {
                 // redraw, just the anchor the next context menu opens at.
                 if let Ok(mut slot) = self.pointer.lock() { *slot = position; }
             }
-            Message::CloseMenus => { self.composer_menu = None; self.message_menu = None; self.session_menu = None; self.selected_message = None; }
+            Message::CloseMenus => { self.composer_menu = None; self.message_menu = None; self.session_menu = None; self.shell_menu = None; self.selected_message = None; }
             Message::SelectMessage(turn, entry) => {
                 self.message_menu = None;
                 self.selected_message = if self.selected_message == Some((turn, entry)) { None } else { Some((turn, entry)) };
