@@ -233,6 +233,7 @@ enum Message {
     MessageMenu(usize, usize), Resend(usize), Regenerate(usize),
     ComposerMenu, ComposerCut, ComposerCopy, ComposerPaste, ComposerSelectAll, PasteIntoComposer(Option<String>),
     SelectMessage(usize, usize), CopySelected, CloseMenus, WindowResized(iced::Size), CursorMoved(iced::Point), ShellMenu,
+    MarkUnread(String), DeleteSession(String), OpenSessionTerminal(String),
     CatalogPinned(String, bool, Result<serde_json::Value, String>),
     CatalogSessionChanged(String, bool, Result<serde_json::Value, String>),
     RenameFor(String),
@@ -282,7 +283,8 @@ impl fmt::Debug for Message {
             Self::SessionMenu(_) => "SessionMenu", Self::TogglePin(_) => "TogglePin", Self::ArchiveSession(..) => "ArchiveSession",
             Self::MessageMenu(..) => "MessageMenu", Self::Resend(_) => "Resend", Self::Regenerate(_) => "Regenerate",
             Self::ComposerMenu => "ComposerMenu", Self::ComposerCut => "ComposerCut", Self::ComposerCopy => "ComposerCopy", Self::ComposerPaste => "ComposerPaste", Self::ComposerSelectAll => "ComposerSelectAll", Self::PasteIntoComposer(_) => "PasteIntoComposer",
-            Self::SelectMessage(..) => "SelectMessage", Self::CopySelected => "CopySelected", Self::CloseMenus => "CloseMenus", Self::WindowResized(_) => "WindowResized", Self::CursorMoved(_) => "CursorMoved", Self::ShellMenu => "ShellMenu",
+            Self::SelectMessage(..) => "SelectMessage", Self::CopySelected => "CopySelected", Self::CloseMenus => "CloseMenus", Self::WindowResized(_) => "WindowResized",            Self::CursorMoved(_) => "CursorMoved", Self::ShellMenu => "ShellMenu",
+            Self::MarkUnread(_) => "MarkUnread", Self::DeleteSession(_) => "DeleteSession", Self::OpenSessionTerminal(_) => "OpenSessionTerminal",
             Self::CatalogPinned(..) => "CatalogPinned", Self::CatalogSessionChanged(..) => "CatalogSessionChanged", Self::RenameFor(_) => "RenameFor", Self::ToggleSessionFilter => "ToggleSessionFilter", Self::ArchiveFilter(_) => "ArchiveFilter",
             Self::CommandSearch(_) => "CommandSearch", Self::CommandSource(_) => "CommandSource", Self::CommandRefresh => "CommandRefresh", Self::CommandOpenSession(_) => "CommandOpenSession",
             Self::Statusbar(_) => "Statusbar",
@@ -349,6 +351,9 @@ struct Hermes {
     cron_ui: CronSidebar,
     statusbar: statusbar::State, bots: bots::State, artwork: Option<shell_art::Artwork>, connections: connections::State, onboarding: onboarding::State, slash: slash::State, webview: webview::Host, plugin_page: Option<(String, PathBuf)>, updates: updates::State,
     appearance: appearance::State, system_dark: bool,
+    /// Sessions marked unread by hand (`sidebar-sessions.json`), and the pending
+    /// Delete confirmation, so the menu can require a second click.
+    unread: std::collections::BTreeSet<String>, delete_confirm: Option<String>,
     tabs: tabs::State,
     commands: commands::Commands, palette_open_folder: bool,
     shortcuts: shortcuts::State,
@@ -383,6 +388,7 @@ impl Hermes {
             command_search: String::new(), command_source: command_center::Source::All, command_sessions: Vec::new(), command_error: None,
             reasoning:reasoning::State::default(), return_to_composer:false, hud: hud::State::default(), sync: sync::State::default(), secondary: false, accounts: accounts::State::default(), webhooks: webhooks::State::default(), profiles: profiles::State::default(), starmap: starmap::State::default(), subagents: Vec::new(), subagent_open: None, quick_entry: quick_entry::State::default(), overlays: overlays::State::default(), pets: pets::State::default(), cron_ui: CronSidebar { open: true, visible: 3, ..Default::default() }, statusbar: statusbar::State::default(), bots: bots::State::default(), artwork: None, connections: connections::State::default(), onboarding: onboarding::State::default(), slash: slash::State::default(), webview: webview::Host::default(), plugin_page: None, updates: updates::State::open(),
             appearance: appearance::State::default(), system_dark: false,
+            unread: std::collections::BTreeSet::new(), delete_confirm: None,
             tabs: tabs::State::default(),
             commands: commands::Commands::default(), palette_open_folder: false,
             shortcuts: shortcuts::State::default(),
@@ -406,6 +412,7 @@ impl Hermes {
                 app.connections = connections::State::load(library.root());
                 app.onboarding = onboarding::State::load(library.root());
                 app.appearance = appearance::State::load(library.root());
+                app.unread = load_unread(library.root());
                 app.dark = app.appearance.preferences.dark(app.system_dark);
                 app.shortcuts = shortcuts::State::load(library.root());
                 app.profile_settings=profile_settings::State::load(library.root());
@@ -1142,6 +1149,33 @@ impl Hermes {
                 // Kept off the message graph's hot path: no state that needs a
                 // redraw, just the anchor the next context menu opens at.
                 if let Ok(mut slot) = self.pointer.lock() { *slot = position; }
+            }
+            Message::MarkUnread(id) => {
+                if !self.unread.remove(&id) { self.unread.insert(id.clone()); }
+                if let Some(library) = &self.library { save_unread(library.root(), &self.unread); }
+                self.session_menu = None;
+            }
+            Message::OpenSessionTerminal(_id) => {
+                self.session_menu = None;
+                return self.update(Message::Navigate(Screen::Terminal));
+            }
+            Message::DeleteSession(id) => {
+                if self.delete_confirm.as_deref() != Some(id.as_str()) {
+                    self.delete_confirm = Some(id);
+                    return Task::none();
+                }
+                self.delete_confirm = None;
+                self.session_menu = None;
+                if let Some(library) = &self.library {
+                    match library.session_dir(&id).and_then(|dir| std::fs::remove_dir_all(&dir).map_err(Into::into)) {
+                        Ok(()) => {
+                            if self.current.as_ref().is_some_and(|chat| chat.id == id) { self.current = None; self.chat = chat_view::View::default(); self.history = Default::default(); }
+                            self.refresh_sessions();
+                            self.note("Session deleted.");
+                        }
+                        Err(error) => self.error(format!("Could not delete that session: {error}")),
+                    }
+                }
             }
             Message::CloseMenus => { self.composer_menu = None; self.message_menu = None; self.session_menu = None; self.shell_menu = None; self.selected_message = None; }
             Message::SelectMessage(turn, entry) => {
@@ -1908,5 +1942,20 @@ mod tests {
         let value = serde_json::to_value(Preferences { base_url: "https://example.test/v1".into(), model: "example".into(), endpoint: Some("endpoint-1".into()) }).unwrap();
         assert_eq!(value.as_object().unwrap().len(), 3); assert!(value.get("api_key").is_none());
         assert_eq!(value["endpoint"], "endpoint-1", "the endpoint is named by its id, never its key");
+    }
+}
+
+/// Hand-marked unread sessions live beside the other desktop preferences.
+fn load_unread(root: &Path) -> std::collections::BTreeSet<String> {
+    std::fs::read(root.join("sidebar-sessions.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|value| value["unread"].as_array().map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_owned)).collect()))
+        .unwrap_or_default()
+}
+
+fn save_unread(root: &Path, unread: &std::collections::BTreeSet<String>) {
+    let (path, temp) = (root.join("sidebar-sessions.json"), root.join("sidebar-sessions.tmp"));
+    if let Ok(bytes) = serde_json::to_vec_pretty(&serde_json::json!({ "unread": unread })) {
+        let _ = std::fs::write(&temp, bytes).and_then(|_| std::fs::rename(&temp, &path));
     }
 }

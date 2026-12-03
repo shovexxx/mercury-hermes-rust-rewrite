@@ -224,7 +224,7 @@ impl Hermes {
         }
         // The sidebar session menu shares the same popup geometry.
         if let Some(id) = self.session_menu.clone() {
-            const MENU_HEIGHT: f32 = 176.0;
+            const MENU_HEIGHT: f32 = 268.0;
             const MENU_WIDTH: f32 = 232.0;
             let anchor = self.session_menu_at;
             let left = (anchor.x - 12.0).clamp(8.0, (self.window_size.width - MENU_WIDTH - 8.0).max(8.0));
@@ -425,8 +425,11 @@ impl Hermes {
     fn session_row<'a>(&self, summary: &'a SessionSummary) -> Element<'a, Message> {
         let p = palette(self.dark);
         let selected = self.current.as_ref().is_some_and(|current| current.id == summary.id) && self.screen == Screen::Chat;
-        let mut chat = button(row![icon(if summary.pinned { "pinned" } else { "circle-filled" }, if summary.pinned { 11 } else { 5 }, if selected { p.accent } else { p.muted }),
-            text(short(&summary.title, 28)).size(13), Space::new().width(Fill)].spacing(8).align_y(Alignment::Center))
+        let unread = self.unread.contains(&summary.id) && !selected;
+        let mut content = row![icon(if summary.pinned { "pinned" } else { "circle-filled" }, if summary.pinned { 11 } else { 5 }, if selected { p.accent } else { p.muted }),
+            text(short(&summary.title, 28)).size(13), Space::new().width(Fill)].spacing(8).align_y(Alignment::Center);
+        if unread { content = content.push(icon("circle-filled", 7, p.accent)); }
+        let mut chat = button(content)
             .height(27).padding([0, 8]).width(Fill).style(move |theme, status| nav_button(theme, status, selected));
         if !self.running || selected { chat = chat.on_press(Message::SelectChat(summary.id.clone())); }
         let mut row = column![mouse_area(chat).on_right_press(Message::SessionMenu(summary.id.clone()))];
@@ -945,15 +948,21 @@ impl Hermes {
         let summary = self.find_chat(id);
         let pinned = summary.as_ref().is_some_and(|summary| summary.pinned);
         let archived = summary.as_ref().is_some_and(|summary| summary.archived);
+        let unread = self.unread.contains(id);
         let mut menu = column![
             menu_action("multiple-windows", "New window", Message::OpenInWindow(id.to_owned()), p),
+            menu_action("terminal", "Open in terminal", Message::OpenSessionTerminal(id.to_owned()), p),
             menu_action("edit", "Rename…", Message::RenameFor(id.to_owned()), p),
             menu_action("pinned", if pinned { "Unpin" } else { "Pin" }, Message::TogglePin(id.to_owned()), p),
+            menu_action("eye-closed", if unread { "Mark as read" } else { "Mark as unread" }, Message::MarkUnread(id.to_owned()), p),
             menu_action("copy", "Copy ID", Message::Copy(id.to_owned()), p),
         ].spacing(1);
         if self.connections.config.mode == connections::Mode::Local {
             menu = menu.push(container(rule::horizontal(1)).padding([4, 6]));
             menu = menu.push(menu_action("archive", if archived { "Unarchive" } else { "Archive" }, Message::ArchiveSession(id.to_owned(), !archived), p));
+            menu = menu.push(container(rule::horizontal(1)).padding([4, 6]));
+            let confirming = self.delete_confirm.as_deref() == Some(id);
+            menu = menu.push(menu_danger("trash", if confirming { "Delete permanently" } else { "Delete" }, Message::DeleteSession(id.to_owned()), p));
         }
         container(menu).padding(4).width(232).style(move |_| panel(p.card, 6.0, Some(p.border))).into()
     }
@@ -1060,6 +1069,12 @@ fn icon_button<'a>(
 }
 fn menu_action<'a>(name: &str, label: &'a str, message: Message, p: Palette) -> Element<'a, Message> {
     button(row![icon(name, 14, p.muted), text(label).size(12)].spacing(8).align_y(Alignment::Center)).on_press(message).padding([7, 8]).width(Fill).style(quiet_button).into()
+}
+/// A destructive row, as the stock menu paints Delete (danger text + icon).
+fn menu_danger<'a>(name: &str, label: &'a str, message: Message, _p: Palette) -> Element<'a, Message> {
+    let danger = Color::from_rgb8(0xcf, 0x22, 0x2e);
+    button(row![icon(name, 14, danger), text(label).size(12).color(danger)].spacing(8).align_y(Alignment::Center))
+        .on_press(message).padding([7, 8]).width(Fill).style(quiet_button).into()
 }
 /// A context-menu row with an accelerator on the right, as the stock menus
 /// render edit verbs (`DropdownMenuItem` + `DropdownMenuShortcut`). A `None`
