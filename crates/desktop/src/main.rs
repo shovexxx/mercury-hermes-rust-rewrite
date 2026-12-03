@@ -1101,7 +1101,11 @@ impl Hermes {
                 }
                 return widget::operation::snap_to_end(SCROLL_ID);
             }
-            Message::SessionMenu(id) => { self.session_menu = if self.session_menu.as_ref() == Some(&id) { None } else { Some(id) }; self.session_filter_menu = false; }
+            Message::SessionMenu(id) => {
+                self.composer_menu = None; self.message_menu = None;
+                self.session_menu = if self.session_menu.as_ref() == Some(&id) { None } else { Some(id) };
+                self.session_filter_menu = false;
+            }
             Message::MessageMenu(turn, entry) => {
                 self.composer_menu = None;
                 self.selected_message = Some((turn, entry));

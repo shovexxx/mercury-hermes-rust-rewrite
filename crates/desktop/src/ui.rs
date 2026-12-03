@@ -222,6 +222,18 @@ impl Hermes {
                 .align_x(Alignment::Start).align_y(Alignment::Start)
                 .padding(Padding { top, right: 0.0, bottom: 0.0, left }));
         }
+        // The sidebar session menu shares the same popup geometry.
+        if let Some(id) = self.session_menu.clone() {
+            const MENU_HEIGHT: f32 = 176.0;
+            const MENU_WIDTH: f32 = 232.0;
+            let anchor = *self.pointer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let left = (anchor.x - 12.0).clamp(8.0, (self.window_size.width - MENU_WIDTH - 8.0).max(8.0));
+            let top = (anchor.y + 4.0).clamp(8.0, (self.window_size.height - MENU_HEIGHT - 8.0).max(8.0));
+            layers = layers.push(mouse_area(container(Space::new().width(Fill).height(Fill))).on_press(Message::CloseMenus));
+            layers = layers.push(container(self.session_menu_view(&id)).width(Fill).height(Fill)
+                .align_x(Alignment::Start).align_y(Alignment::Start)
+                .padding(Padding { top, right: 0.0, bottom: 0.0, left }));
+        }
         layers.width(Fill).height(Fill).into()
     }
 
@@ -407,17 +419,6 @@ impl Hermes {
             .height(27).padding([0, 8]).width(Fill).style(move |theme, status| nav_button(theme, status, selected));
         if !self.running || selected { chat = chat.on_press(Message::SelectChat(summary.id.clone())); }
         let mut row = column![mouse_area(chat).on_right_press(Message::SessionMenu(summary.id.clone()))];
-        if self.session_menu.as_ref() == Some(&summary.id) {
-            let mut menu = column![
-                menu_action("pinned", if summary.pinned { "Unpin" } else { "Pin" }, Message::TogglePin(summary.id.clone()), p),
-                menu_action("edit", "Rename", Message::RenameFor(summary.id.clone()), p),
-                menu_action("multiple-windows", "Open in new window", Message::OpenInWindow(summary.id.clone()), p),
-            ].spacing(1);
-            if self.connections.config.mode == connections::Mode::Local {
-                menu = menu.push(menu_action("archive", if summary.archived { "Unarchive" } else { "Archive" }, Message::ArchiveSession(summary.id.clone(), !summary.archived), p));
-            }
-            row = row.push(container(menu).padding(5).width(Fill).style(move |_| panel(p.background, 5.0, Some(p.border))));
-        }
         row.into()
     }
 
@@ -921,6 +922,29 @@ impl Hermes {
             menu.push(menu_action("refresh", "Regenerate", Message::Regenerate(turn), p))
         };
         container(menu).padding(4).width(224).style(move |_| panel(p.card, 6.0, Some(p.border))).into()
+    }
+
+    /// The sidebar session's right-click menu, in the stock order and styling
+    /// (icons, a separator before the destructive/archival group). Stock rows
+    /// with no equivalent action in this build are left out rather than faked:
+    /// Open in terminal, Mark as unread, Appearance, Branch, Export,
+    /// Move to project and Delete.
+    fn session_menu_view(&self, id: &str) -> Element<'_, Message> {
+        let p = palette(self.dark);
+        let summary = self.find_chat(id);
+        let pinned = summary.as_ref().is_some_and(|summary| summary.pinned);
+        let archived = summary.as_ref().is_some_and(|summary| summary.archived);
+        let mut menu = column![
+            menu_action("multiple-windows", "New window", Message::OpenInWindow(id.to_owned()), p),
+            menu_action("edit", "Rename…", Message::RenameFor(id.to_owned()), p),
+            menu_action("pinned", if pinned { "Unpin" } else { "Pin" }, Message::TogglePin(id.to_owned()), p),
+            menu_action("copy", "Copy ID", Message::Copy(id.to_owned()), p),
+        ].spacing(1);
+        if self.connections.config.mode == connections::Mode::Local {
+            menu = menu.push(container(rule::horizontal(1)).padding([4, 6]));
+            menu = menu.push(menu_action("archive", if archived { "Unarchive" } else { "Archive" }, Message::ArchiveSession(id.to_owned(), !archived), p));
+        }
+        container(menu).padding(4).width(232).style(move |_| panel(p.card, 6.0, Some(p.border))).into()
     }
 
     fn capabilities(&self) -> Element<'_, Message> {
