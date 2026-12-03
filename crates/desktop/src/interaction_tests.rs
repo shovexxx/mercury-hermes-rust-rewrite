@@ -532,3 +532,40 @@ fn composer_menu_floats_at_the_pointer_and_messages_highlight() {
     let _ = app.update(Message::CloseMenus);
     assert_eq!(app.selected_message, None, "Escape / an outside press drops the highlight");
 }
+
+/// Regenerate must drop the reply it replaces — a menu item that only resends is
+/// what PR #143 was rejected for. Resend keeps everything, and an older reply is
+/// refused rather than silently forking the transcript.
+#[test]
+fn regenerate_drops_the_reply_it_replaces() {
+    let (mut app, _) = Hermes::new();
+    let turn = |prompt: &str, reply: &str| hermes_engine::Turn {
+        context: String::new(), attachments: vec![], prompt: prompt.into(), model: "m".into(),
+        entries: vec![hermes_engine::Entry::Assistant { continuation: None, text: reply.into(), calls: vec![] }],
+        status: hermes_engine::Status::Complete,
+    };
+    app.history.turns.push(turn("first question", "old reply"));
+
+    // Offline: the reply must survive, because nothing can replace it.
+    let _ = app.update(Message::Regenerate(0, 0));
+    assert_eq!(app.history.turns[0].entries.len(), 1, "no reply is dropped while the chat is offline");
+    assert!(app.banner.as_ref().is_some_and(|banner| banner.text.contains("Wait for the chat to connect")),
+        "the refusal is reported to the user");
+
+    // Connected: the answer under regeneration is dropped before asking again.
+    app.chat.ready = true;
+    let _ = app.update(Message::Regenerate(0, 0));
+    assert!(app.history.turns[0].entries.is_empty(), "the answer under regeneration is dropped, not kept");
+    assert_eq!(app.history.turns[0].status, hermes_engine::Status::Running, "the turn is asked again");
+
+    // An older reply has turns after it: regenerating it would fork the chat.
+    app.history.turns.push(turn("second question", "second reply"));
+    let _ = app.update(Message::Regenerate(0, 0));
+    assert_eq!(app.history.turns[1].entries.len(), 1, "older replies are left alone");
+    assert!(app.history.turns[0].entries.is_empty(), "and nothing is truncated either");
+
+    // Resend never drops anything — it appends a new turn instead.
+    let _ = app.update(Message::Resend(1));
+    assert_eq!(app.history.turns[1].entries.len(), 1, "resend keeps the existing reply");
+    assert_eq!(app.history.turns.len(), 2, "resend adds a turn rather than rewriting one");
+}

@@ -933,7 +933,7 @@ impl Hermes {
         menu = if entry == usize::MAX {
             menu.push(menu_action("arrow-up", "Resend", Message::Resend(turn), p))
         } else {
-            menu.push(menu_action("refresh", "Regenerate", Message::Regenerate(turn), p))
+            menu.push(menu_action("refresh", "Regenerate", Message::Regenerate(turn, entry), p))
         };
         container(menu).padding(4).width(224).style(move |_| panel(p.card, 6.0, Some(p.border))).into()
     }

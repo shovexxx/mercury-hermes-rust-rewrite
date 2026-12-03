@@ -230,7 +230,7 @@ enum Message {
     DraftIdle(u64), IntroSize(iced::Size),
     QueueCurrent, QueueResume, QueuePause,
     SessionMenu(String), TogglePin(String), ArchiveSession(String, bool),
-    MessageMenu(usize, usize), Resend(usize), Regenerate(usize),
+    MessageMenu(usize, usize), Resend(usize), Regenerate(usize, usize),
     ComposerMenu, ComposerCut, ComposerCopy, ComposerPaste, ComposerSelectAll, PasteIntoComposer(Option<String>),
     SelectMessage(usize, usize), CopySelected, CloseMenus, WindowResized(iced::Size), CursorMoved(iced::Point), ShellMenu,
     MarkUnread(String), DeleteSession(String), OpenSessionTerminal(String),
@@ -281,7 +281,7 @@ impl fmt::Debug for Message {
             Self::QueueCurrent => "QueueCurrent", Self::QueueResume => "QueueResume", Self::QueuePause => "QueuePause",
            
             Self::SessionMenu(_) => "SessionMenu", Self::TogglePin(_) => "TogglePin", Self::ArchiveSession(..) => "ArchiveSession",
-            Self::MessageMenu(..) => "MessageMenu", Self::Resend(_) => "Resend", Self::Regenerate(_) => "Regenerate",
+            Self::MessageMenu(..) => "MessageMenu", Self::Resend(_) => "Resend", Self::Regenerate(..) => "Regenerate",
             Self::ComposerMenu => "ComposerMenu", Self::ComposerCut => "ComposerCut", Self::ComposerCopy => "ComposerCopy", Self::ComposerPaste => "ComposerPaste", Self::ComposerSelectAll => "ComposerSelectAll", Self::PasteIntoComposer(_) => "PasteIntoComposer",
             Self::SelectMessage(..) => "SelectMessage", Self::CopySelected => "CopySelected", Self::CloseMenus => "CloseMenus", Self::WindowResized(_) => "WindowResized",            Self::CursorMoved(_) => "CursorMoved", Self::ShellMenu => "ShellMenu",
             Self::MarkUnread(_) => "MarkUnread", Self::DeleteSession(_) => "DeleteSession", Self::OpenSessionTerminal(_) => "OpenSessionTerminal",
@@ -1128,10 +1128,36 @@ impl Hermes {
                     self.message_menu = Some((turn, entry));
                 }
             }
-            Message::Resend(turn) | Message::Regenerate(turn) => {
+            Message::Resend(turn) => {
                 self.message_menu = None;
                 let prompt = self.history.turns.get(turn).map(|t| t.prompt.clone()).unwrap_or_default();
                 if prompt.trim().is_empty() { return Task::none(); }
+                return self.submit_gateway(prompt);
+            }
+            // Regenerate, not Resend: drop the reply being complained about before
+            // asking again. Only the newest reply can be dropped safely — anything
+            // older has turns after it, and resending the prompt would fork the
+            // transcript instead of replacing that answer.
+            Message::Regenerate(turn, entry) => {
+                self.message_menu = None;
+                if self.running || self.chat.submitting { return Task::none(); }
+                // Never eat the reply: without a live chat the resubmission cannot
+                // happen, so refuse before touching the transcript.
+                if !self.chat.ready {
+                    self.error("Wait for the chat to connect before regenerating.");
+                    return Task::none();
+                }
+                let prompt = self.history.turns.get(turn).map(|t| t.prompt.clone()).unwrap_or_default();
+                if prompt.trim().is_empty() { return Task::none(); }
+                let newest = self.history.turns.len().saturating_sub(1) == turn
+                    && self.history.turns.get(turn).is_some_and(|t| t.entries.len() == entry + 1)
+                    && matches!(self.history.turns[turn].entries.get(entry), Some(hermes_engine::Entry::Assistant { .. }));
+                if !newest {
+                    self.note("Only the latest reply can be regenerated — use Resend for this one.");
+                    return Task::none();
+                }
+                self.history.turns[turn].entries.truncate(entry);
+                self.history.turns[turn].status = hermes_engine::Status::Running;
                 return self.submit_gateway(prompt);
             }
             Message::ComposerMenu => {
@@ -1297,6 +1323,9 @@ impl Hermes {
             }
             Message::Navigate(screen) => {
                 self.shortcuts.cancel_capture();
+                // Leaving the chat (or opening a picker) dismisses any open menu.
+                self.composer_menu = None; self.message_menu = None; self.shell_menu = None;
+                self.session_menu = None; self.session_filter_menu = false;
                 self.settings_navigation_open = false;
                 if screen==Screen::Provider { self.portal_connected=portal::is_available(); }
                 self.rename = None; self.attach_menu = false; self.layout_menu = false;
