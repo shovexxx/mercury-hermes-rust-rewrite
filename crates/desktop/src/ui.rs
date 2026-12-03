@@ -666,7 +666,14 @@ impl Hermes {
                 for file in &turn.attachments { user_content=user_content.push(text(&file.name).size(12).color(p.muted)); }
                 let user = container(user_content).padding([9, 12]).width(Fill)
                     .style(move |_| panel(p.card, 4.0, Some(Color { a: 0.5, ..p.border })));
-                turn_block = turn_block.push(user);
+                let mut user_block = column![mouse_area(user).on_right_press(Message::MessageMenu(turn_index, usize::MAX))].spacing(4);
+                if self.message_menu == Some((turn_index, usize::MAX)) {
+                    let mut menu = column![];
+                    if !visible.is_empty() { menu = menu.push(menu_action("copy", "Copy", Message::Copy(visible.to_owned()), p)); }
+                    menu = menu.push(menu_action("arrow-up", "Resend", Message::Resend(turn_index), p));
+                    user_block = user_block.push(container(menu).padding(5).width(Fill).style(move |_| panel(p.background, 5.0, Some(p.border))));
+                }
+                turn_block = turn_block.push(user_block);
             }
             if let Some(name) = speaker {
                 turn_block = turn_block.push(row![icon("hubot", 12, p.accent), text(name).size(12).font(medium()).color(p.accent)].spacing(6).align_y(Alignment::Center));
@@ -701,7 +708,14 @@ impl Hermes {
                             }
                             assistant = assistant.push(actions);
                         }
-                        turn_block = turn_block.push(container(assistant).padding([0, 12]));
+                        let mut assistant_block = column![mouse_area(container(assistant).padding([0, 12]).width(Fill)).on_right_press(Message::MessageMenu(turn_index, entry_index))].spacing(4);
+                        if self.message_menu == Some((turn_index, entry_index)) {
+                            let mut menu = column![];
+                            if !body.is_empty() { menu = menu.push(menu_action("copy", "Copy", Message::Copy(body.clone()), p)); }
+                            menu = menu.push(menu_action("refresh", "Regenerate", Message::Regenerate(turn_index), p));
+                            assistant_block = assistant_block.push(container(menu).padding(5).width(Fill).style(move |_| panel(p.background, 5.0, Some(p.border))));
+                        }
+                        turn_block = turn_block.push(assistant_block);
                     }
                     Entry::Tool { id, name, approved, result, .. } => {
                         let failed = serde_json::from_str::<serde_json::Value>(result).ok().is_some_and(|value| value.get("error").is_some());
@@ -776,7 +790,7 @@ impl Hermes {
                 else if matches!(press.status, text_editor::Status::Focused { .. }) && press.key == keyboard::Key::Named(Named::Insert) && press.modifiers == keyboard::Modifiers::SHIFT { Some(text_editor::Binding::Paste) }
                 else if matches!(press.status, text_editor::Status::Focused { .. }) && press.key == keyboard::Key::Named(Named::Insert) && press.modifiers == keyboard::Modifiers::CTRL { Some(text_editor::Binding::Copy) }
                 else { text_editor::Binding::from_key_press(press) }
-            }).style(move |_, _| text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), placeholder: p.muted, value: p.foreground, selection: p.secondary });
+            }).style(move |_, _| composer_editor_style(p));
         let has_payload = !self.composer.text().trim().is_empty();
         let show_stop = self.running && !has_payload;
         let mut action = button(icon(if show_stop { "primitive-square" } else { "arrow-up" }, 14, p.background)).width(26).height(26).padding(6).style(send_button);
@@ -813,6 +827,8 @@ impl Hermes {
         } else {
             controls = controls.push(tooltip(action, text(if show_stop { "Stop" } else if self.running { "Queue message" } else { "Send" }).size(11), tooltip::Position::Top));
         }
+        let has_selection = self.composer.selection().is_some();
+        let editor = mouse_area(editor).on_right_press(Message::ComposerMenu);
         let surface = container(row![
             icon_button("add", "Attach", Message::ToggleAttach, p), editor, controls,
         ].spacing(4).align_y(Alignment::Center)).padding([8, 10]).width(Fill).style(move |_| panel(p.card, 4.0,
@@ -849,6 +865,15 @@ impl Hermes {
                 .on_press(Message::Navigate(Screen::Git)).padding([2, 6]).style(quiet_button));
         }
         if let Some(popup) = slash::popup(self) { dock = dock.push(popup); }
+        if self.composer_menu {
+            let has_text = !self.composer.is_empty();
+            let mut menu = column![];
+            if has_selection { menu = menu.push(menu_action("content-cut", "Cut", Message::ComposerCut, p)); }
+            if has_selection { menu = menu.push(menu_action("copy", "Copy", Message::ComposerCopy, p)); }
+            menu = menu.push(menu_action("clipboard", "Paste", Message::ComposerPaste, p));
+            if has_text { menu = menu.push(menu_action("select-all", "Select all", Message::ComposerSelectAll, p)); }
+            dock = dock.push(container(menu).padding(5).width(Fill).style(move |_| panel(p.background, 5.0, Some(p.border))));
+        }
         dock = dock.push(surface);
         container(dock).padding(Padding { top: 8.0, right: 16.0, bottom: 10.0, left: 16.0 }).width(Fill).into()
     }
@@ -1010,8 +1035,15 @@ fn send_button(theme: &Theme, status: button::Status) -> button::Style {
 fn outline_button(theme: &Theme, status: button::Status) -> button::Style {
     let mut style = quiet_button(theme, status); style.border.width = 1.0; style.border.color = Color { a: 0.18, ..theme.palette().text }; style
 }
+/// Style for the message composer's `text_editor`. The selection tint is
+/// explicit: the palette's `secondary` role is a ~5%-alpha ink, which renders
+/// an invisible highlight (see the selection regression test).
+fn composer_editor_style(p: Palette) -> text_editor::Style {
+    text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(),
+        placeholder: p.muted, value: p.foreground, selection: Color { a: 0.35, ..p.accent } }
+}
 fn field_input(theme: &Theme, status: text_input::Status) -> text_input::Style {
-    let mut style = text_input::default(theme, status); style.background = theme.palette().background.into(); style.border.radius = 4.0.into(); style
+    let mut style = text_input::default(theme, status); style.background = theme.palette().background.into(); style.border.radius = 4.0.into(); style.selection = Color { a: 0.35, ..theme.palette().primary }; style
 }
 fn search_input(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let mut style = field_input(theme, status); style.background = Color::TRANSPARENT.into(); style.border = Border::default(); style
@@ -1031,4 +1063,24 @@ pub(super) fn cached_svg(source: String) -> iced::widget::svg::Handle {
     let handle = iced::widget::svg::Handle::from_memory(source.clone().into_bytes());
     cache.insert(source, handle.clone());
     handle
+}
+
+#[cfg(test)]
+mod selection_style_tests {
+    use super::*;
+
+    /// Regression: the composer's selection tint must be clearly visible in both
+    /// themes. The old value was the palette's `secondary` role — a ~5%-alpha ink
+    /// over the background — which rendered an essentially invisible highlight.
+    #[test]
+    fn composer_selection_is_visible_in_both_themes() {
+        for dark in [true, false] {
+            let p = palette(dark);
+            let style = composer_editor_style(p);
+            assert!(style.selection.a >= 0.3,
+                "composer selection alpha must be visible (dark={dark}, a={})", style.selection.a);
+            assert!(style.selection != style.value,
+                "selection color must differ from the value color (dark={dark})");
+        }
+    }
 }

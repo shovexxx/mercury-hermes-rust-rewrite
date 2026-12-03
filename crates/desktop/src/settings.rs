@@ -530,6 +530,7 @@ pub(super) fn field_style(dark: bool) -> impl Fn(&iced::Theme, text_input::Statu
         style.background = Color { a: 0.04, ..p.foreground }.into();
         style.border = Border { color: if matches!(status, text_input::Status::Focused { .. }) { p.accent } else { Color { a: 0.1, ..p.foreground } }, width: 1.0, radius: 3.0.into() };
         style.value = p.foreground; style.placeholder = Color { a: 0.4, ..p.foreground };
+        style.selection = Color { a: 0.35, ..p.accent };
         style
     }
 }

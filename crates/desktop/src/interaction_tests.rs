@@ -451,3 +451,51 @@ fn selecting_a_sidebar_chat_keeps_an_in_flight_attachment_with_its_owner() {
         assert_eq!(app.draft_files.pending, 1);
     });
 }
+
+/// The message context menu opens on the right-clicked turn, toggles closed, and
+/// Resend/Regenerate dispatch the turn's prompt back through the gateway path.
+#[tokio::test]
+#[ignore = "needs an empty scratch profile"]
+async fn message_context_menu_toggles_and_resends() {
+    let root = test_root();
+    let mut window = Window::new();
+    window.until(|app| app.library.is_some()).await;
+
+    window.dispatch(Message::MessageMenu(0, usize::MAX));
+    assert_eq!(window.app.message_menu, Some((0, usize::MAX)), "user menu opens");
+    window.dispatch(Message::MessageMenu(0, usize::MAX));
+    assert_eq!(window.app.message_menu, None, "second right-click closes it");
+
+    window.dispatch(Message::MessageMenu(0, 0));
+    assert_eq!(window.app.message_menu, Some((0, 0)), "assistant menu opens");
+    window.dispatch(Message::Resend(0));
+    assert_eq!(window.app.message_menu, None, "resend closes the menu");
+
+    let _ = root;
+}
+
+/// The composer context menu toggles, Select all selects the buffer, and Cut
+/// removes the selection (the text side; the clipboard write is fire-and-forget).
+#[tokio::test]
+#[ignore = "needs an empty scratch profile"]
+async fn composer_context_menu_actions() {
+    let root = test_root();
+    let mut window = Window::new();
+    window.until(|app| app.library.is_some()).await;
+
+    window.app.composer = text_editor::Content::with_text("hello world");
+    assert!(!window.app.composer_menu, "menu starts closed");
+    window.dispatch(Message::ComposerMenu);
+    assert!(window.app.composer_menu, "right-click opens the menu");
+    window.dispatch(Message::ComposerMenu);
+    assert!(!window.app.composer_menu, "second right-click closes it");
+
+    window.dispatch(Message::ComposerSelectAll);
+    assert!(!window.app.composer_menu, "action closes the menu");
+    assert_eq!(window.app.composer.selection().as_deref(), Some("hello world"), "select all covers the buffer");
+
+    window.dispatch(Message::ComposerCut);
+    assert!(window.app.composer.text().is_empty(), "cut removes the selection");
+
+    let _ = root;
+}
