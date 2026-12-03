@@ -214,7 +214,7 @@ impl Hermes {
         if let Some((turn, entry)) = self.message_menu {
             const MENU_HEIGHT: f32 = 92.0;
             const MENU_WIDTH: f32 = 224.0;
-            let anchor = *self.pointer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let anchor = self.message_menu_at;
             let left = (anchor.x - 12.0).clamp(8.0, (self.window_size.width - MENU_WIDTH - 8.0).max(8.0));
             let top = (anchor.y + 4.0).clamp(8.0, (self.window_size.height - MENU_HEIGHT - 8.0).max(8.0));
             layers = layers.push(mouse_area(container(Space::new().width(Fill).height(Fill))).on_press(Message::CloseMenus));
@@ -226,7 +226,7 @@ impl Hermes {
         if let Some(id) = self.session_menu.clone() {
             const MENU_HEIGHT: f32 = 176.0;
             const MENU_WIDTH: f32 = 232.0;
-            let anchor = *self.pointer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let anchor = self.session_menu_at;
             let left = (anchor.x - 12.0).clamp(8.0, (self.window_size.width - MENU_WIDTH - 8.0).max(8.0));
             let top = (anchor.y + 4.0).clamp(8.0, (self.window_size.height - MENU_HEIGHT - 8.0).max(8.0));
             layers = layers.push(mouse_area(container(Space::new().width(Fill).height(Fill))).on_press(Message::CloseMenus));

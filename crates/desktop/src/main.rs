@@ -328,7 +328,7 @@ struct Hermes {
     models: models::State,
     voice: voice::State,
     draft_files: attachments::DraftFiles,
-    session_menu: Option<String>, message_menu: Option<(usize, usize)>, composer_menu: Option<iced::Point>, pointer: std::sync::Arc<std::sync::Mutex<iced::Point>>, selected_message: Option<(usize, usize)>, window_size: iced::Size, session_filter_menu: bool, archive_filter: ArchiveFilter, has_archived_sessions: bool, modifiers: keyboard::Modifiers,
+    session_menu: Option<String>, message_menu: Option<(usize, usize)>, composer_menu: Option<iced::Point>, pointer: std::sync::Arc<std::sync::Mutex<iced::Point>>, message_menu_at: iced::Point, session_menu_at: iced::Point, selected_message: Option<(usize, usize)>, window_size: iced::Size, session_filter_menu: bool, archive_filter: ArchiveFilter, has_archived_sessions: bool, modifiers: keyboard::Modifiers,
     command_search: String, command_source: command_center::Source, command_sessions: Vec<SessionSummary>, command_error: Option<String>,
     reasoning:reasoning::State, return_to_composer:bool,
     /// Group chat: the members still to reply to the current message, in order.
@@ -379,7 +379,7 @@ impl Hermes {
             models: models::State::default(),
             voice: voice::State::open(),
             draft_files: attachments::DraftFiles::default(),
-            session_menu: None, message_menu: None, composer_menu: None, pointer: std::sync::Arc::new(std::sync::Mutex::new(iced::Point::ORIGIN)), selected_message: None, window_size: iced::Size::new(1280.0, 820.0), session_filter_menu: false, archive_filter: ArchiveFilter::Active, has_archived_sessions: false, modifiers: keyboard::Modifiers::default(),
+            session_menu: None, message_menu: None, composer_menu: None, pointer: std::sync::Arc::new(std::sync::Mutex::new(iced::Point::ORIGIN)), message_menu_at: iced::Point::ORIGIN, session_menu_at: iced::Point::ORIGIN, selected_message: None, window_size: iced::Size::new(1280.0, 820.0), session_filter_menu: false, archive_filter: ArchiveFilter::Active, has_archived_sessions: false, modifiers: keyboard::Modifiers::default(),
             command_search: String::new(), command_source: command_center::Source::All, command_sessions: Vec::new(), command_error: None,
             reasoning:reasoning::State::default(), return_to_composer:false, hud: hud::State::default(), sync: sync::State::default(), secondary: false, accounts: accounts::State::default(), webhooks: webhooks::State::default(), profiles: profiles::State::default(), starmap: starmap::State::default(), subagents: Vec::new(), subagent_open: None, quick_entry: quick_entry::State::default(), overlays: overlays::State::default(), pets: pets::State::default(), cron_ui: CronSidebar { open: true, visible: 3, ..Default::default() }, statusbar: statusbar::State::default(), bots: bots::State::default(), artwork: None, connections: connections::State::default(), onboarding: onboarding::State::default(), slash: slash::State::default(), webview: webview::Host::default(), plugin_page: None, updates: updates::State::open(),
             appearance: appearance::State::default(), system_dark: false,
@@ -1103,13 +1103,23 @@ impl Hermes {
             }
             Message::SessionMenu(id) => {
                 self.composer_menu = None; self.message_menu = None;
-                self.session_menu = if self.session_menu.as_ref() == Some(&id) { None } else { Some(id) };
+                if self.session_menu.as_ref() == Some(&id) { self.session_menu = None; }
+                else {
+                    // Pin the popup to the click point: tracking the live pointer
+                    // would drag the menu along with the mouse.
+                    self.session_menu_at = *self.pointer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    self.session_menu = Some(id);
+                }
                 self.session_filter_menu = false;
             }
             Message::MessageMenu(turn, entry) => {
                 self.composer_menu = None;
                 self.selected_message = Some((turn, entry));
-                self.message_menu = if self.message_menu == Some((turn, entry)) { None } else { Some((turn, entry)) };
+                if self.message_menu == Some((turn, entry)) { self.message_menu = None; }
+                else {
+                    self.message_menu_at = *self.pointer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    self.message_menu = Some((turn, entry));
+                }
             }
             Message::Resend(turn) | Message::Regenerate(turn) => {
                 self.message_menu = None;
